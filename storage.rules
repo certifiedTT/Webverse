@@ -1,0 +1,49 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && 
+        firestore.exists(/databases/(default)/documents/user_profiles/$(request.auth.uid)) &&
+        firestore.get(/databases/(default)/documents/user_profiles/$(request.auth.uid)).data.get('isAdmin', false) == true;
+    }
+
+    // Profile Pictures: Publicly readable, owner-managed
+    match /profile_pictures/{userId}/{allPaths=**} {
+      allow read: if true; 
+      allow write: if isOwner(userId);
+    }
+
+    // Application Samples: Strictly owner and staff only
+    match /creator_samples/{userId}/{allPaths=**} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow write: if isOwner(userId);
+    }
+
+    // Manga Covers: High visibility read, Author-managed
+    match /manga_covers/{userId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if isOwner(userId);
+    }
+
+    // Manga Episode Pages: Immersive reader access, Author-managed
+    match /manga_pages/{userId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if isOwner(userId);
+    }
+
+    // Default: Deny all other access
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

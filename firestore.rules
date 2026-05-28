@@ -1,0 +1,165 @@
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // HELPER FUNCTIONS
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Master Admin Bypass: Purely UID based for static verification in list queries.
+    // This is the "Master Key" for the platform.
+    function isMasterAdmin() {
+      return isSignedIn() && request.auth.uid == "gVnOkt0KqcYQeok1m35W68KOgXE3";
+    }
+
+    // Regular Staff check: Requires document fetch. 
+    // WARNING: Cannot be used in unfiltered list rules.
+    function isRegularStaff() {
+      return isSignedIn() && 
+             exists(/databases/$(database)/documents/user_profiles/$(request.auth.uid)) && 
+             get(/databases/$(database)/documents/user_profiles/$(request.auth.uid)).data.get('isAdmin', false) == true;
+    }
+
+    // Combined check for individual document actions (get/write)
+    function isStaff() {
+      return isMasterAdmin() || isRegularStaff();
+    }
+
+    function isCreator() {
+      return isSignedIn() && 
+             exists(/databases/$(database)/documents/user_profiles/$(request.auth.uid)) && 
+             get(/databases/$(database)/documents/user_profiles/$(request.auth.uid)).data.get('isCreator', false) == true;
+    }
+
+    function isStaffOf(ownerId) {
+      return isSignedIn() && 
+             exists(/databases/$(database)/documents/user_profiles/$(request.auth.uid)) && 
+             get(/databases/$(database)/documents/user_profiles/$(request.auth.uid)).data.get('studioOwnerId', '') == ownerId;
+    }
+
+    // ===============================================================
+    // COLLECTION RULES
+    // ===============================================================
+
+    match /user_profiles/{userId} {
+      // Profiles are public, but sensitive fields should be protected.
+      // In a production app, we would split PII into a private subcollection.
+      allow read: if true;
+      allow write: if isSignedIn() && request.auth.uid == userId;
+      allow update: if isMasterAdmin();
+    }
+
+    match /promo_codes/{codeId} {
+      // Separated allow statements for clean query planning
+      allow read: if isMasterAdmin();
+      allow read: if isSignedIn() && resource.data.get('isUsed', false) == false;
+      
+      allow create: if isMasterAdmin();
+      allow update: if isMasterAdmin() || (isSignedIn() && resource.data.get('isUsed', false) == false && request.resource.data.get('isUsed', false) == true);
+    }
+
+    match /mangas/{mangaId} {
+      // Administrative Bypass (Unconditional List)
+      allow read: if isMasterAdmin();
+      allow read: if isRegularStaff(); // Note: Regular staff queries must be filtered if this fails
+
+      // Standard Access (Conditional List)
+      allow read: if resource.data.get('isHidden', false) == false
+                  || (isSignedIn() && (resource.data.authorId == request.auth.uid || isStaffOf(resource.data.authorId) || request.auth.uid in resource.data.get('collaboratorIds', [])));
+      
+      allow create: if isCreator();
+      allow update, delete: if isStaff() || (isSignedIn() && (resource.data.authorId == request.auth.uid || isStaffOf(resource.data.authorId) || request.auth.uid in resource.data.get('collaboratorIds', [])));
+
+      match /chapters/{chapterId} {
+        allow read: if true;
+        allow write: if isStaff() || (isSignedIn() && (get(/databases/$(database)/documents/mangas/$(mangaId)).data.authorId == request.auth.uid || isStaffOf(get(/databases/$(database)/documents/mangas/$(mangaId)).data.authorId) || request.auth.uid in get(/databases/$(database)/documents/mangas/$(mangaId)).data.get('collaboratorIds', [])));
+        
+        match /comments/{commentId} {
+          allow read: if true;
+          allow write: if isSignedIn();
+        }
+      }
+      
+      match /gifts/{id} {
+        allow read: if isStaff() || (isSignedIn() && resource.data.receiverIds.hasAny([request.auth.uid]));
+        allow create: if isSignedIn();
+      }
+    }
+
+    match /community_posts/{postId} {
+      allow read: if isMasterAdmin();
+      allow read: if isRegularStaff();
+      allow read: if true; 
+      
+      allow create: if isCreator();
+      allow update, delete: if isStaff() || (isSignedIn() && (resource.data.creatorId == request.auth.uid || request.auth.uid in resource.data.get('collaboratorIds', [])));
+
+      match /comments/{commentId} {
+        allow read: if true;
+        allow write: if isSignedIn();
+      }
+
+      match /gifts/{id} {
+        allow read: if isStaff() || (isSignedIn() && resource.data.receiverIds.hasAny([request.auth.uid]));
+        allow create: if isSignedIn();
+      }
+    }
+
+    match /payout_requests/{id} {
+      allow read: if isMasterAdmin();
+      allow read: if isRegularStaff();
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      
+      allow create: if isSignedIn();
+      allow update: if isStaff();
+    }
+
+    match /reports/{id} {
+      allow read: if isMasterAdmin();
+      allow read: if isRegularStaff();
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.creatorId == request.auth.uid);
+      
+      allow create: if isSignedIn();
+      allow update: if isStaff();
+    }
+
+    match /creator_applications/{id} {
+      allow read: if isMasterAdmin();
+      allow read: if isRegularStaff();
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      
+      allow create: if isSignedIn();
+      allow update: if isStaff();
+    }
+    
+    match /admin_logs/{logId} {
+      allow create: if isStaff();
+      allow read: if isMasterAdmin();
+    }
+
+    match /user_profiles/{userId}/notifications/{id} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+    }
+    
+    match /user_profiles/{userId}/received_gifts/{id} {
+      allow read: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /likes/{id} { 
+      allow read: if true; 
+      allow create: if isSignedIn(); 
+      allow delete: if isSignedIn() && request.auth.uid == resource.data.userId; 
+    }
+    
+    match /follows/{id} { 
+      allow read: if true; 
+      allow create: if isSignedIn(); 
+      allow delete: if isSignedIn() && request.auth.uid == resource.data.followerId; 
+    }
+  }
+}
